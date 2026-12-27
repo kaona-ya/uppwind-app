@@ -1869,7 +1869,12 @@ pub fn run(stream: TcpStream, sh: Arc<Shared>, mut ticket: crate::evict::Ticket)
         seq: 0,
         acked: 0,
         watch: None,
-        inj: Injector::default(),
+        inj: {
+            let mut inj = Injector::default();
+            let sh = sh.clone();
+            inj.stop = Some(Arc::new(move || !sh.arming.armed()));
+            inj
+        },
         input_n: 0,
         latest_input: Arc::new(AtomicU64::new(0)),
         last_input: None,

@@ -240,6 +240,16 @@ pub fn fl_native_drag_refused(native: bool, action: PointerAction, buttons: u8, 
     native && action == PointerAction::Move && buttons != 0 && !in_popup
 }
 
+/// Le numero d'une touche de fonction (F1 a F24) : « F » puis un ou deux chiffres, sans signe ni zero devant. Tout ce
+/// qui decide d'une touche F passe par ici, pour que le nom lu et la touche envoyee soient toujours la meme.
+pub fn fkey_number(s: &str) -> Option<u16> {
+    let d = s.strip_prefix('F')?;
+    if d.is_empty() || d.len() > 2 || d.starts_with('0') || !d.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    d.parse::<u16>().ok().filter(|n| (1..=24).contains(n))
+}
+
 /// KeyboardEvent.code (la touche physique) → touche virtuelle Windows et « etendue ». Les lettres et chiffres :
 /// leur VK ; la ponctuation : les VK_OEM d'un clavier US (le caractere, lui, part en WM_CHAR depuis `key`).
 pub fn vk_of_code(code: &str) -> Option<(u16, bool)> {
@@ -253,10 +263,8 @@ pub fn vk_of_code(code: &str) -> Option<(u16, bool)> {
     if code.len() == 7 && code.starts_with("Numpad") && b[6].is_ascii_digit() {
         return Some((0x60 + (b[6] - b'0') as u16, false));
     }
-    if let Some(n) = code.strip_prefix('F').and_then(|s| s.parse::<u16>().ok()) {
-        if (1..=24).contains(&n) {
-            return Some((0x6F + n, false));
-        }
+    if let Some(n) = fkey_number(code) {
+        return Some((0x6F + n, false));
     }
     Some(match code {
         "Enter" => (0x0D, false),
@@ -313,7 +321,8 @@ pub fn chars_for_key(key: &str, mods: u8) -> Vec<u16> {
         "Tab" => return if ctrl || alt { vec![] } else { vec![0x09] },
         _ => {}
     }
-    if key.chars().count() != 1 || (ctrl != alt) || mods & 8 != 0 {
+    // un caractere de controle n'est jamais un caractere tape (un champ natif le lirait comme un raccourci)
+    if key.chars().count() != 1 || (ctrl != alt) || mods & 8 != 0 || key.chars().any(|c| c.is_control()) {
         return vec![];
     }
     key.encode_utf16().collect()
@@ -370,6 +379,54 @@ pub fn keep_inside(p: (i32, i32), client: (i32, i32, i32, i32), menus: &[(i32, i
     (p.0.clamp(client.0, (client.2 - 1).max(client.0)), p.1.clamp(client.1, (client.3 - 1).max(client.1)))
 }
 
+/// Au plus MAX_PRESSES appuis par geste rejoue (un double clic en compte deux) : au-dela le geste est jete.
+pub const MAX_PRESSES: usize = 4;
+/// Un geste rejoue ne tient jamais la vraie souris plus longtemps.
+pub const REPLAY_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+pub const FOCUS_TOO_LONG: &str = "this gesture has too many presses: nothing clicked";
+pub const REPLAY_STOPPED: &str = "the gesture was stopped before its end (remote control turned off, or it took too long)";
+
+/// Le bit d'un bouton (0 : gauche, 1 : milieu, 2 : droit ; tout autre numero compte comme le gauche, comme au rejeu).
+pub fn button_bit(button: u8) -> u8 {
+    1 << if button > 2 { 0 } else { button }
+}
+
+/// Les boutons encore enfonces a la fin de `steps`.
+pub fn pressed_after(steps: &[Step]) -> u8 {
+    steps.iter().fold(0u8, |m, s| match s {
+        Step::Down { button, .. } => m | button_bit(*button),
+        Step::Up { button, .. } => m & !button_bit(*button),
+        _ => m,
+    })
+}
+
+/// FOCUS : un appui de plus dans le geste en cours. Err : trop d'appuis, le geste entier est jete.
+pub fn push_press(pending: &mut Vec<Step>, button: u8, p: (i32, i32)) -> Result<(), String> {
+    if pending.iter().filter(|s| matches!(s, Step::Down { .. })).count() >= MAX_PRESSES {
+        pending.clear();
+        return Err(FOCUS_TOO_LONG.into());
+    }
+    pending.push(Step::Down { button, p });
+    Ok(())
+}
+
+/// FOCUS : un relachement. Celui d'un bouton qui n'est pas enfonce dans le geste est ignore. → true : le geste est
+/// complet (plus aucun bouton enfonce) et peut etre rejoue. `buttons` a 0 (le studio dit que tout est relache) ferme
+/// le geste : les boutons encore enfonces sont relaches au meme point.
+pub fn push_release(pending: &mut Vec<Step>, button: u8, buttons: u8, p: (i32, i32)) -> bool {
+    if pressed_after(pending) & button_bit(button) != 0 {
+        pending.push(Step::Up { button, p });
+    }
+    if buttons == 0 {
+        for b in 0..3u8 {
+            if pressed_after(pending) & button_bit(b) != 0 {
+                pending.push(Step::Up { button: b, p });
+            }
+        }
+    }
+    pressed_after(pending) == 0
+}
+
 pub fn thin_steps(steps: &mut Vec<Step>) {
     if steps.len() <= MAX_STEPS {
         return;
@@ -406,6 +463,8 @@ pub struct Injector {
     /// laisses ouverts (par rapport a la zone client), et la fenetre suivie a qui il est
     held: Vec<(Vec<Step>, Vec<Rect>)>,
     held_top: u64,
+    /// FOCUS : « faut-il arreter ? », regarde avant chaque pas d'un geste rejoue (le controle a distance coupe)
+    pub stop: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     /// macOS : le nombre de clics du dernier appui (2 apres un double clic), repris par le relachement
     #[allow(dead_code)]
     mac_clicks: i64,
@@ -442,6 +501,7 @@ impl Default for Injector {
             native_refused: false,
             held: Vec::new(),
             held_top: 0,
+            stop: None,
             mac_clicks: 1,
             #[cfg(target_os = "macos")]
             ax: None,
@@ -673,7 +733,7 @@ impl Injector {
                 let (cw, ch) = win::client_size(top);
                 let p = map_point(pt, cw, ch);
                 if self.mode == Mode::Focus {
-                    win::focus_replay(top, &[], &[Step::Wheel { p, dx: *dx, dy: *dy }], false)?;
+                    win::focus_replay(top, &[], &[Step::Wheel { p, dx: *dx, dy: *dy }], false, &self.stopper())?;
                     return Ok(Outcome { applied: true, pointer: Some(p) });
                 }
                 let (target, _) = win::hit_with_popups(top, p);
@@ -715,15 +775,18 @@ impl Injector {
         }
     }
 
+    /// « Faut-il arreter le geste rejoue ? » (jamais, si personne ne l'a branche)
+    #[cfg(windows)]
+    fn stopper(&self) -> impl Fn() -> bool {
+        let stop = self.stop.clone();
+        move || stop.as_ref().map(|f| f()).unwrap_or(false)
+    }
+
     #[cfg(windows)]
     fn focus_pointer(&mut self, top: u64, action: PointerAction, button: u8, buttons: u8, p: (i32, i32)) -> Result<Outcome, String> {
         match action {
             PointerAction::Down | PointerAction::DblClick => {
-                if self.pending.is_empty() {
-                    self.pending.push(Step::Down { button, p });
-                } else {
-                    self.pending.push(Step::Down { button, p }); // le 2e appui d'un double clic
-                }
+                push_press(&mut self.pending, button, p)?; // (aussi le 2e appui d'un double clic)
                 Ok(Outcome { applied: false, pointer: Some(p) })
             }
             PointerAction::Move => {
@@ -738,14 +801,14 @@ impl Injector {
                 if self.pending.is_empty() {
                     return Ok(Outcome { applied: false, pointer: Some(p) });
                 }
-                self.pending.push(Step::Up { button, p });
-                if buttons != 0 {
+                if !push_release(&mut self.pending, button, buttons, p) {
                     return Ok(Outcome { applied: false, pointer: Some(p) });
                 }
+                let stop = self.stopper();
                 // un double clic : le 1er clic arrive, le 2e suit en < 500 ms ; on attend un instant avant de rejouer
                 let steps = std::mem::take(&mut self.pending);
                 if self.held.is_empty() {
-                    if let Some((rects, imgs)) = win::focus_replay(top, &[], &steps, true)? {
+                    if let Some((rects, imgs)) = win::focus_replay(top, &[], &steps, true, &stop)? {
                         self.held = vec![(steps, rects)];
                         self.held_top = top;
                         crate::popups::hold(top, imgs);
@@ -759,7 +822,7 @@ impl Injector {
                     return Ok(Outcome { applied: true, pointer: Some(p) });
                 }
                 let chain = self.held.clone();
-                match win::focus_replay(top, &chain, &steps, true) {
+                match win::focus_replay(top, &chain, &steps, true, &stop) {
                     Ok(Some((rects, imgs))) => {
                         self.held.push((steps, rects));
                         crate::popups::hold(top, imgs);
@@ -1076,13 +1139,15 @@ pub fn win_key_refused(key: &str, code: &str, mods: u8, on_frame: bool) -> bool 
     let printable = matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control());
     let altgr = ctrl && alt && printable;
     let fkey = |s: &str| s.len() >= 2 && s.as_bytes()[0] == b'F' && s[1..].bytes().all(|b| b.is_ascii_digit());
-    if matches!(key, "Alt" | "AltGraph" | "ContextMenu" | "F10") || matches!(code, "AltLeft" | "AltRight" | "ContextMenu" | "F10") {
+    // la touche reellement envoyee (le code virtuel), pas seulement son nom
+    let vk = vk_of_code(code).map(|(v, _)| v);
+    if matches!(key, "Alt" | "AltGraph" | "ContextMenu" | "F10") || matches!(code, "AltLeft" | "AltRight" | "ContextMenu" | "F10") || vk == Some(0x79) {
         return true;
     }
     if alt && !altgr {
         return true;
     }
-    on_frame && (ctrl || alt || fkey(key) || fkey(code))
+    on_frame && (ctrl || alt || fkey(key) || fkey(code) || matches!(vk, Some(0x70..=0x87)))
 }
 pub const WIN_KEY_REFUSED: &str = "this key would reach the DAW itself, not the plugin: Alt, F10 and the menu key are not sent, nor Ctrl, Alt or F keys when no field of the plugin has the keyboard (click into the plugin first)";
 
@@ -1143,6 +1208,7 @@ pub use mac_events::*;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_events {
 use super::PointerAction;
+use super::fkey_number;
 
 /// Les types CGEventType utilises.
 pub const CG_LEFT_DOWN: u32 = 1;
@@ -1242,7 +1308,8 @@ pub fn mac_keycode_of_code(code: &str) -> Option<u16> {
     if code.len() == 7 && code.starts_with("Numpad") && b[6].is_ascii_digit() {
         return Some(PAD[(b[6] - b'0') as usize]);
     }
-    if let Some(n) = code.strip_prefix('F').and_then(|s| s.parse::<usize>().ok()) {
+    if let Some(n) = fkey_number(code) {
+        let n = n as usize;
         return (1..=20).contains(&n).then(|| FKEYS[n - 1]);
     }
     Some(match code {
@@ -1617,13 +1684,29 @@ pub mod win {
 
     /// Un geste avec le vrai curseur (la fenetre est deja devant) : avant chaque appui, la fenetre suivie (ou un de
     /// ses menus) doit etre sous le point.
-    unsafe fn play(top: u64, steps: &[Step]) -> Result<(), String> {
+    /// Tout bouton que le geste a enfonce est relache avant de rendre la main, meme sur une erreur ou un arret.
+    unsafe fn play(top: u64, steps: &[Step], stop: &dyn Fn() -> bool) -> Result<(), String> {
+        let mut down = 0u8;
+        let r = play_steps(top, steps, stop, &mut down);
+        for (bit, up) in [(1u8, MOUSEEVENTF_LEFTUP), (2, MOUSEEVENTF_MIDDLEUP), (4, MOUSEEVENTF_RIGHTUP)] {
+            if down & bit != 0 {
+                let _ = send_input(mouse(up, 0));
+            }
+        }
+        r
+    }
+
+    unsafe fn play_steps(top: u64, steps: &[Step], stop: &dyn Fn() -> bool, down: &mut u8) -> Result<(), String> {
+        let t0 = std::time::Instant::now();
         // la zone client du plugin et ses menus, a l'ecran (apres l'eventuel deplacement) : un glisser n'en sort pas
         let (cw, ch) = client_size(top);
         let c0 = client_to_screen(top, (0, 0));
         let client = (c0.0, c0.1, c0.0 + cw.max(1), c0.1 + ch.max(1));
         let menus: Vec<(i32, i32, i32, i32)> = crate::popups::list(top).iter().map(|p| p.rect).collect();
         for s in steps {
+            if stop() || t0.elapsed() > super::REPLAY_BUDGET {
+                return Err(super::REPLAY_STOPPED.to_string());
+            }
             let p = match s { Step::Down { p, .. } | Step::Move { p } | Step::Up { p, .. } | Step::Wheel { p, .. } => *p };
             let mut sp = client_to_screen(top, p);
             if matches!(s, Step::Move { .. } | Step::Up { .. }) {
@@ -1636,8 +1719,14 @@ pub mod win {
                 return Err("another window covers the plugin at that point: nothing clicked".to_string());
             }
             match s {
-                Step::Down { button, .. } => send_input(mouse(match button { 2 => MOUSEEVENTF_RIGHTDOWN, 1 => MOUSEEVENTF_MIDDLEDOWN, _ => MOUSEEVENTF_LEFTDOWN }, 0))?,
-                Step::Up { button, .. } => send_input(mouse(match button { 2 => MOUSEEVENTF_RIGHTUP, 1 => MOUSEEVENTF_MIDDLEUP, _ => MOUSEEVENTF_LEFTUP }, 0))?,
+                Step::Down { button, .. } => {
+                    send_input(mouse(match button { 2 => MOUSEEVENTF_RIGHTDOWN, 1 => MOUSEEVENTF_MIDDLEDOWN, _ => MOUSEEVENTF_LEFTDOWN }, 0))?;
+                    *down |= super::button_bit(*button);
+                }
+                Step::Up { button, .. } => {
+                    send_input(mouse(match button { 2 => MOUSEEVENTF_RIGHTUP, 1 => MOUSEEVENTF_MIDDLEUP, _ => MOUSEEVENTF_LEFTUP }, 0))?;
+                    *down &= !super::button_bit(*button);
+                }
                 Step::Move { .. } => {}
                 Step::Wheel { dx, dy, .. } => {
                     let v = wheel_delta(*dy);
@@ -1668,6 +1757,7 @@ pub mod win {
         chain: &[(Vec<Step>, Vec<(i32, i32, i32, i32)>)],
         steps: &[Step],
         menus: bool,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Option<(Vec<(i32, i32, i32, i32)>, Vec<crate::popups::Held>)>, String> {
         // le vrai bouton doit etre relache (sinon Windows donne la souris a Chrome)
         let t0 = std::time::Instant::now();
@@ -1740,7 +1830,7 @@ pub mod win {
                 } else {
                     60
                 };
-                if let Err(e) = play(top, g) {
+                if let Err(e) = play(top, g, stop) {
                     result = Err(e);
                     break 'gestures;
                 }
@@ -2228,6 +2318,65 @@ mod tests {
     }
 
     #[test]
+    fn a_focus_gesture_is_bounded_and_balanced() {
+        let p = (5, 5);
+        // un relachement d'un autre bouton ne ferme pas le geste a lui seul : le bouton enfonce est relache avec lui
+        let mut g = vec![];
+        push_press(&mut g, 0, p).unwrap();
+        assert!(push_release(&mut g, 2, 0, p), "the studio says every button is up: the gesture ends");
+        assert_eq!(g, vec![Step::Down { button: 0, p }, Step::Up { button: 0, p }], "the stray release is dropped, the pressed button is released");
+        assert_eq!(pressed_after(&g), 0);
+        // deux boutons : le geste attend le dernier relachement
+        let mut g = vec![];
+        push_press(&mut g, 0, p).unwrap();
+        push_press(&mut g, 2, p).unwrap();
+        assert!(!push_release(&mut g, 0, 4, p), "the right button is still down");
+        assert!(push_release(&mut g, 2, 0, p));
+        assert_eq!(pressed_after(&g), 0);
+        // un double clic passe
+        let mut g = vec![];
+        push_press(&mut g, 0, p).unwrap();
+        assert!(!push_release(&mut g, 1, 1, p), "another button's release, the left one still held");
+        assert_eq!(g.len(), 1);
+        // trop d'appuis : tout le geste est jete
+        let mut g = vec![];
+        for _ in 0..MAX_PRESSES {
+            push_press(&mut g, 0, p).unwrap();
+        }
+        assert_eq!(push_press(&mut g, 0, p), Err(FOCUS_TOO_LONG.to_string()));
+        assert!(g.is_empty());
+        // un geste accepte reste court : ses pas, a 12 ms l'appui et 4 ms le mouvement, tiennent dans le budget
+        let longest = (2 * MAX_PRESSES) as u32 * 12 + (MAX_STEPS as u32 + 1) * 4;
+        assert!(std::time::Duration::from_millis(longest as u64) < REPLAY_BUDGET);
+    }
+
+    #[test]
+    fn an_f_key_has_one_spelling() {
+        assert_eq!(fkey_number("F1"), Some(1));
+        assert_eq!(fkey_number("F24"), Some(24));
+        for bad in ["F", "F0", "F01", "F010", "F+9", "F+10", "F-1", "F 9", "F25", "F100", "f9", "F9 ", "F\u{0669}"] {
+            assert_eq!(fkey_number(bad), None, "{bad:?}");
+            assert_eq!(vk_of_code(bad), None, "{bad:?} is no key");
+        }
+        assert_eq!(vk_of_code("F9"), Some((0x78, false)));
+        assert_eq!(vk_of_code("F10"), Some((0x79, false)));
+        // le refus suit la touche envoyee, quel que soit le nom annonce dans `key`
+        assert!(win_key_refused("Shift", "F9", 0, true), "an F key to the frame");
+        assert!(win_key_refused("Shift", "F10", 0, false), "F10 under another name");
+        assert!(win_key_refused("x", "F10", 0, false));
+    }
+
+    #[test]
+    fn a_control_character_is_never_typed() {
+        for k in ["\u{16}", "\u{3}", "\u{18}", "\u{1a}", "\u{7f}", "\u{0}"] {
+            assert!(chars_for_key(k, 0).is_empty(), "{k:?}");
+            assert!(chars_for_key(k, 1).is_empty(), "{k:?} with Shift");
+        }
+        assert_eq!(chars_for_key("v", 0), vec![b'v' as u16]);
+        assert_eq!(chars_for_key("Enter", 0), vec![0x0D], "the named keys keep their character");
+    }
+
+    #[test]
     fn f17_keys_that_would_reach_live_are_refused_on_windows() {
         use super::win_key_refused as r;
         // vers une sous-fenetre du plugin
@@ -2341,6 +2490,9 @@ mod mac_tests {
         assert_eq!(mac_keycode_of_code("Digit5"), Some(0x17));
         assert_eq!(mac_keycode_of_code("F1"), Some(0x7A));
         assert_eq!(mac_keycode_of_code("F12"), Some(0x6F));
+        for bad in ["F0", "F01", "F010", "F+9", "F+10", "F25"] {
+            assert_eq!(mac_keycode_of_code(bad), None, "{bad:?} is no key on a Mac");
+        }
         assert_eq!(mac_keycode_of_code("F21"), None);
         assert_eq!(mac_keycode_of_code("Space"), Some(0x31));
         assert_eq!(mac_keycode_of_code("ArrowUp"), Some(0x7E));
