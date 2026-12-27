@@ -415,6 +415,9 @@ pub fn validate_input(r: &RawInput) -> Result<InputEvent, String> {
             if key.is_empty() || key.chars().count() > 32 || code.chars().count() > 32 {
                 return Err("bad key".into());
             }
+            if key.chars().chain(code.chars()).any(|c| c.is_control()) {
+                return Err("bad key".into());
+            }
             Ok(InputEvent::Key { down, key, code, mods })
         }
         "text" => {
@@ -649,6 +652,11 @@ mod tests {
         assert!(validate_input(&RawInput { kind: "pointer".into(), action: Some("down".into()), x: Some(f64::NAN), y: Some(0.0), ..Default::default() }).is_err());
         assert!(validate_input(&RawInput { kind: "pointer".into(), action: Some("drag".into()), x: Some(1.0), y: Some(1.0), ..Default::default() }).is_err());
         assert!(validate_input(&RawInput { kind: "pointer".into(), action: Some("down".into()), x: Some(1.0), y: Some(1.0), button: Some(3), ..Default::default() }).is_err());
+        for k in ["\u{16}", "\u{3}", "a\u{18}", "\u{7f}"] {
+            assert!(validate_input(&RawInput { kind: "key".into(), action: Some("down".into()), key: Some(k.into()), code: Some("KeyV".into()), ..Default::default() }).is_err(), "{k:?}");
+        }
+        assert!(validate_input(&RawInput { kind: "key".into(), action: Some("down".into()), key: Some("v".into()), code: Some("Key\u{0}V".into()), ..Default::default() }).is_err());
+        assert!(validate_input(&RawInput { kind: "key".into(), action: Some("down".into()), key: Some("v".into()), code: Some("KeyV".into()), ..Default::default() }).is_ok());
         assert!(validate_input(&RawInput { kind: "pointer".into(), action: Some("down".into()), x: Some(1.0), y: Some(1.0), iw: Some(0.0), ..Default::default() }).is_err());
         assert!(validate_input(&RawInput { kind: "text".into(), text: Some("a\u{7}".into()), ..Default::default() }).is_err());
         assert!(validate_input(&RawInput { kind: "text".into(), text: Some("x".repeat(300)), ..Default::default() }).is_err());

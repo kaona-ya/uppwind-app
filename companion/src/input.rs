@@ -240,6 +240,16 @@ pub fn fl_native_drag_refused(native: bool, action: PointerAction, buttons: u8, 
     native && action == PointerAction::Move && buttons != 0 && !in_popup
 }
 
+/// Le numero d'une touche de fonction (F1 a F24) : « F » puis un ou deux chiffres, sans signe ni zero devant. Tout ce
+/// qui decide d'une touche F passe par ici, pour que le nom lu et la touche envoyee soient toujours la meme.
+pub fn fkey_number(s: &str) -> Option<u16> {
+    let d = s.strip_prefix('F')?;
+    if d.is_empty() || d.len() > 2 || d.starts_with('0') || !d.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    d.parse::<u16>().ok().filter(|n| (1..=24).contains(n))
+}
+
 /// KeyboardEvent.code (la touche physique) → touche virtuelle Windows et « etendue ». Les lettres et chiffres :
 /// leur VK ; la ponctuation : les VK_OEM d'un clavier US (le caractere, lui, part en WM_CHAR depuis `key`).
 pub fn vk_of_code(code: &str) -> Option<(u16, bool)> {
@@ -253,10 +263,8 @@ pub fn vk_of_code(code: &str) -> Option<(u16, bool)> {
     if code.len() == 7 && code.starts_with("Numpad") && b[6].is_ascii_digit() {
         return Some((0x60 + (b[6] - b'0') as u16, false));
     }
-    if let Some(n) = code.strip_prefix('F').and_then(|s| s.parse::<u16>().ok()) {
-        if (1..=24).contains(&n) {
-            return Some((0x6F + n, false));
-        }
+    if let Some(n) = fkey_number(code) {
+        return Some((0x6F + n, false));
     }
     Some(match code {
         "Enter" => (0x0D, false),
@@ -313,7 +321,8 @@ pub fn chars_for_key(key: &str, mods: u8) -> Vec<u16> {
         "Tab" => return if ctrl || alt { vec![] } else { vec![0x09] },
         _ => {}
     }
-    if key.chars().count() != 1 || (ctrl != alt) || mods & 8 != 0 {
+    // un caractere de controle n'est jamais un caractere tape (un champ natif le lirait comme un raccourci)
+    if key.chars().count() != 1 || (ctrl != alt) || mods & 8 != 0 || key.chars().any(|c| c.is_control()) {
         return vec![];
     }
     key.encode_utf16().collect()
@@ -1076,13 +1085,15 @@ pub fn win_key_refused(key: &str, code: &str, mods: u8, on_frame: bool) -> bool 
     let printable = matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control());
     let altgr = ctrl && alt && printable;
     let fkey = |s: &str| s.len() >= 2 && s.as_bytes()[0] == b'F' && s[1..].bytes().all(|b| b.is_ascii_digit());
-    if matches!(key, "Alt" | "AltGraph" | "ContextMenu" | "F10") || matches!(code, "AltLeft" | "AltRight" | "ContextMenu" | "F10") {
+    // la touche reellement envoyee (le code virtuel), pas seulement son nom
+    let vk = vk_of_code(code).map(|(v, _)| v);
+    if matches!(key, "Alt" | "AltGraph" | "ContextMenu" | "F10") || matches!(code, "AltLeft" | "AltRight" | "ContextMenu" | "F10") || vk == Some(0x79) {
         return true;
     }
     if alt && !altgr {
         return true;
     }
-    on_frame && (ctrl || alt || fkey(key) || fkey(code))
+    on_frame && (ctrl || alt || fkey(key) || fkey(code) || matches!(vk, Some(0x70..=0x87)))
 }
 pub const WIN_KEY_REFUSED: &str = "this key would reach the DAW itself, not the plugin: Alt, F10 and the menu key are not sent, nor Ctrl, Alt or F keys when no field of the plugin has the keyboard (click into the plugin first)";
 
@@ -1143,6 +1154,7 @@ pub use mac_events::*;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_events {
 use super::PointerAction;
+use super::fkey_number;
 
 /// Les types CGEventType utilises.
 pub const CG_LEFT_DOWN: u32 = 1;
@@ -1242,7 +1254,8 @@ pub fn mac_keycode_of_code(code: &str) -> Option<u16> {
     if code.len() == 7 && code.starts_with("Numpad") && b[6].is_ascii_digit() {
         return Some(PAD[(b[6] - b'0') as usize]);
     }
-    if let Some(n) = code.strip_prefix('F').and_then(|s| s.parse::<usize>().ok()) {
+    if let Some(n) = fkey_number(code) {
+        let n = n as usize;
         return (1..=20).contains(&n).then(|| FKEYS[n - 1]);
     }
     Some(match code {
@@ -2228,6 +2241,32 @@ mod tests {
     }
 
     #[test]
+    fn an_f_key_has_one_spelling() {
+        assert_eq!(fkey_number("F1"), Some(1));
+        assert_eq!(fkey_number("F24"), Some(24));
+        for bad in ["F", "F0", "F01", "F010", "F+9", "F+10", "F-1", "F 9", "F25", "F100", "f9", "F9 ", "F\u{0669}"] {
+            assert_eq!(fkey_number(bad), None, "{bad:?}");
+            assert_eq!(vk_of_code(bad), None, "{bad:?} is no key");
+        }
+        assert_eq!(vk_of_code("F9"), Some((0x78, false)));
+        assert_eq!(vk_of_code("F10"), Some((0x79, false)));
+        // le refus suit la touche envoyee, quel que soit le nom annonce dans `key`
+        assert!(win_key_refused("Shift", "F9", 0, true), "an F key to the frame");
+        assert!(win_key_refused("Shift", "F10", 0, false), "F10 under another name");
+        assert!(win_key_refused("x", "F10", 0, false));
+    }
+
+    #[test]
+    fn a_control_character_is_never_typed() {
+        for k in ["\u{16}", "\u{3}", "\u{18}", "\u{1a}", "\u{7f}", "\u{0}"] {
+            assert!(chars_for_key(k, 0).is_empty(), "{k:?}");
+            assert!(chars_for_key(k, 1).is_empty(), "{k:?} with Shift");
+        }
+        assert_eq!(chars_for_key("v", 0), vec![b'v' as u16]);
+        assert_eq!(chars_for_key("Enter", 0), vec![0x0D], "the named keys keep their character");
+    }
+
+    #[test]
     fn f17_keys_that_would_reach_live_are_refused_on_windows() {
         use super::win_key_refused as r;
         // vers une sous-fenetre du plugin
@@ -2341,6 +2380,9 @@ mod mac_tests {
         assert_eq!(mac_keycode_of_code("Digit5"), Some(0x17));
         assert_eq!(mac_keycode_of_code("F1"), Some(0x7A));
         assert_eq!(mac_keycode_of_code("F12"), Some(0x6F));
+        for bad in ["F0", "F01", "F010", "F+9", "F+10", "F25"] {
+            assert_eq!(mac_keycode_of_code(bad), None, "{bad:?} is no key on a Mac");
+        }
         assert_eq!(mac_keycode_of_code("F21"), None);
         assert_eq!(mac_keycode_of_code("Space"), Some(0x31));
         assert_eq!(mac_keycode_of_code("ArrowUp"), Some(0x7E));
