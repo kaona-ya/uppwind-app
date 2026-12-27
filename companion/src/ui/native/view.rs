@@ -985,7 +985,7 @@ impl Renderer {
                 }),
                 !running || !truthy(&u["supported"]) || !auto_available,
             ));
-            k.push(small("Updates are the only time Uppwind Link itself goes on the internet, and only to its GitHub releases (github.com/kaonaya-studio/uppwind-app, asked for by the repository\u{2019}s number rather than its name, so a renamed account cannot send it elsewhere). Show on Discord, when you turn it on, hands what you play to the Discord app on this computer, and Discord publishes it on your profile. Before an update is even downloaded, its list of SHA-256 must carry the signature of Uppwind, made with a key kept offline (never on GitHub), for that very version; then the download must match that list. A release without that signature is refused."));
+            k.push(small("Updates are the only time Uppwind Link itself goes on the internet, and only to its GitHub releases (github.com/kaona-ya/uppwind-app, asked for by the repository\u{2019}s number rather than its name, so a renamed account cannot send it elsewhere). Show on Discord, when you turn it on, hands what you play to the Discord app on this computer, and Discord publishes it on your profile. Before an update is even downloaded, its list of SHA-256 must carry the signature of Uppwind, made with a key kept offline (never on GitHub), for that very version; then the download must match that list. A release without that signature is refused."));
             card(k)
         };
         let armed = truthy(&r["armed"]);

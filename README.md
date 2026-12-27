@@ -12,7 +12,7 @@ Your DAW (Ableton Live or FL Studio) runs in the background as the plugin host. 
  plugin window, mixer › External ◄── ws://127.0.0.1 ◄── Uppwind Link companion ◄── the plugin's window, the DAW's sound
 ```
 
-Downloads: [Releases](https://github.com/kaonaya-studio/uppwind-app/releases) · [Security model](#security-model-in-plain-words) · [Code signing policy](#code-signing-policy)
+Downloads: [Releases](https://github.com/kaona-ya/uppwind-app/releases) · [Security model](#security-model-in-plain-words) · [Code signing policy](#code-signing-policy)
 
 ## What is in this repository
 
@@ -72,8 +72,8 @@ The companion is a program on your computer that a web page can talk to. It is b
 - **Windows:** `uppwind-companion.exe` has no code signing certificate yet, so SmartScreen warns about a downloaded copy.
 - **macOS:** the companion and its plugins are signed with an Apple Developer ID, and the `.dmg` is notarized by Apple.
 - **Every release since 0.4.16:** `SHA256SUMS` is signed with Uppwind's update key, kept offline (`SHA256SUMS.minisig`, minisign).
-- Committers and reviewers: [Lucas Moreau](https://github.com/kaonaya-studio)
-- Approvers: [Lucas Moreau](https://github.com/kaonaya-studio)
+- Committers and reviewers: [Lucas Moreau](https://github.com/kaona-ya)
+- Approvers: [Lucas Moreau](https://github.com/kaona-ya)
 
 Every release is built from this repository by GitHub Actions (`.github/workflows/release.yml`), reproducibly, with an artifact attestation, and is published by hand.
 

@@ -65,8 +65,8 @@ Both pin every action by its commit SHA and every tool by its version (gitleaks 
    A change you did not write yourself, above all to `UPDATE_KEYS`, `HOSTS`, `verify_signature` or `fetch_verified_with`: do not sign. Then, in an empty folder (PowerShell; `v0.4.16` stands for the new tag, `v0.4.15` for the one before it):
 
    ```
-   gh release download v0.4.16 --repo kaonaya-studio/uppwind-app --pattern SHA256SUMS --pattern uppwind-companion.exe
-   gh attestation verify uppwind-companion.exe --repo kaonaya-studio/uppwind-app --signer-workflow kaonaya-studio/uppwind-app/.github/workflows/release.yml --source-ref refs/tags/v0.4.16
+   gh release download v0.4.16 --repo kaona-ya/uppwind-app --pattern SHA256SUMS --pattern uppwind-companion.exe
+   gh attestation verify uppwind-companion.exe --repo kaona-ya/uppwind-app --signer-workflow kaona-ya/uppwind-app/.github/workflows/release.yml --source-ref refs/tags/v0.4.16
    Get-FileHash uppwind-companion.exe
    Get-Content SHA256SUMS
    ```
@@ -102,11 +102,11 @@ Both pin every action by its commit SHA and every tool by its version (gitleaks 
    Both must end with `ok`. Then add the signature and publish:
 
    ```
-   gh release upload v0.4.16 SHA256SUMS.minisig --repo kaonaya-studio/uppwind-app
-   gh release edit v0.4.16 --draft=false --latest --repo kaonaya-studio/uppwind-app
+   gh release upload v0.4.16 SHA256SUMS.minisig --repo kaona-ya/uppwind-app
+   gh release edit v0.4.16 --draft=false --latest --repo kaona-ya/uppwind-app
    ```
 
-   Last, an installed older companion (0.4.16 or later): `uppwind-companion.exe --check-update --download <an empty folder>` must say `downloaded and checked`. (Not tried yet, 24 Nov 2026: whether `gh release download` and `upload` find a draft by its tag. If they do not, `gh release list` shows the draft, `gh api repos/kaonaya-studio/uppwind-app/releases --jq ".[] | select(.draft) | {id, tag_name}"` gives its id, and the files go through `gh api` with that id.) The first release that carries the check, 0.4.16, is installed by 0.4.15, which ignores the signature: sign it all the same, and use its own exe for the `--verify-release` check.
+   Last, an installed older companion (0.4.16 or later): `uppwind-companion.exe --check-update --download <an empty folder>` must say `downloaded and checked`. (Not tried yet, 24 Nov 2026: whether `gh release download` and `upload` find a draft by its tag. If they do not, `gh release list` shows the draft, `gh api repos/kaona-ya/uppwind-app/releases --jq ".[] | select(.draft) | {id, tag_name}"` gives its id, and the files go through `gh api` with that id.) The first release that carries the check, 0.4.16, is installed by 0.4.15, which ignores the signature: sign it all the same, and use its own exe for the `--verify-release` check.
 
 ## The repository's number
 
@@ -114,8 +114,8 @@ Since 0.4.16 the companion asks GitHub for the latest release by the repository'
 
 - Renaming the account or the repository, or transferring the repository to another account, keeps the number: nothing to change in the companion. The `--repo` of the `gh` commands above uses the current name; change it there.
 - **Never delete the repository to create it again** (nor create a new one to publish from): a new repository has a new number, and every installed companion would stop finding updates, without a way to tell them.
-- Check the number before a release: `gh api repos/kaonaya-studio/uppwind-app --jq .id` must print `1434113356`.
-- **The old account name.** Up to 0.4.15 the companion asked for its updates at `uppwind-app` under the account's old name, the one it had before it became `kaonaya-studio` (28 Nov 2026), and checked no signature. Those versions only reach this repository through GitHub's redirect from the old name. The organisation that carries the old name exists only to keep that name: **never create a repository `uppwind-app` in it** (that would end the redirect, and the old companions would update from whatever it publishes), never delete it, never rename it. Before any new rename of the account or of the repository, keep the old name the same way. Check before every release: `gh api repos/<old name>/uppwind-app --jq .id` must print `1434113356`.
+- Check the number before a release: `gh api repos/kaona-ya/uppwind-app --jq .id` must print `1434113356`.
+- **The old account name.** Up to 0.4.15 the companion asked for its updates at `uppwind-app` under the account's first name, and checked no signature. Those versions only reach this repository through GitHub's redirect from that name. From 0.4.16 to 0.4.23 the *releases* link of the status window and the links of the README named the account's second name, `kaonaya-studio`. Each former name is carried by an organisation that exists only to keep it: **never create a repository `uppwind-app` in it** (that would end the redirect, and the old companions would update from whatever it publishes), never delete it, never rename it. Before any new rename of the account or of the repository, keep the old name the same way. Check before every release, for each former name: `gh api repos/<former name>/uppwind-app --jq .id` must print `1434113356`.
 - The *releases* link of the status window (`RELEASES_PAGE`) is only opened in the browser, nothing is downloaded from it; GitHub has no web page by repository number, so it names the current account. Change it with the account's name.
 
 ## The update keys
