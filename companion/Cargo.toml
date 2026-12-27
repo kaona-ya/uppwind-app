@@ -6,7 +6,7 @@ version = "0.4.23"
 edition = "2021"
 description = "Uppwind Link companion: shows the windows of the plugins hosted in Ableton Live inside Uppwind Studio, plays them, and brings the DAW's sound back."
 license = "GPL-3.0-or-later"
-repository = "https://github.com/kaonaya-studio/uppwind-app"
+repository = "https://github.com/kaona-ya/uppwind-app"
 publish = false
 
 # Peu de dependances, sous licences MIT, Apache-2.0, Unlicense et IJG (jpeg-encoder) : la liste complete, avec leurs

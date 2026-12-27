@@ -38,14 +38,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// (28 nov.) Le numero du depot public (`gh api repos/kaonaya-studio/uppwind-app --jq .id`) : il ne change pas quand
+/// (28 nov.) Le numero du depot public (`gh api repos/kaona-ya/uppwind-app --jq .id`) : il ne change pas quand
 /// le compte ou le depot change de nom.
 pub const REPO_ID: &str = "1434113356";
 /// (28 nov.) La derniere release, demandee par le numero du depot (jamais par un nom de compte).
 pub const API_LATEST: &str = "https://api.github.com/repositories/1434113356/releases/latest";
 /// La page des versions, ouverte dans le navigateur (bouton de la fenetre d'etat, Mac) : un lien montre a la personne,
 /// rien n'y est telecharge par le compagnon. GitHub n'a pas de page web par numero de depot (404) : le nom actuel.
-pub const RELEASES_PAGE: &str = "https://github.com/kaonaya-studio/uppwind-app/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/kaona-ya/uppwind-app/releases/latest";
 /// Le nom de l'exe Windows dans la release.
 pub const EXE_NAME: &str = "uppwind-companion.exe";
 pub const SUMS_NAME: &str = "SHA256SUMS";
@@ -903,17 +903,17 @@ mod tests {
         assert!(parse_release(r#"{"tag_name":"v0.4.0","assets":[]}"#).is_err());
         // la vraie reponse de api.github.com/repositories/1434113356/releases/latest (28 nov., v0.4.15), reduite
         let real = r#"{"tag_name":"v0.4.15","draft":false,"prerelease":false,"assets":[
-            {"name":"SHA256SUMS","size":182,"digest":"sha256:cf136637a4b5bb66d2a11d6e8b8e3bae86f124b28c7ca01b29787d63382cff69","browser_download_url":"https://github.com/kaonaya-studio/uppwind-app/releases/download/v0.4.15/SHA256SUMS"},
-            {"name":"uppwind-companion-macos.dmg","size":13837559,"digest":"sha256:a019c1cd9c63a232b20a43f83c8b61e778c3d28d767f04e92f96fb579bf6843f","browser_download_url":"https://github.com/kaonaya-studio/uppwind-app/releases/download/v0.4.15/uppwind-companion-macos.dmg"},
-            {"name":"uppwind-companion.exe","size":7607808,"digest":"sha256:7d205953abd32c21ce2af32b486c0695feccee08328829c7de5abb2eb30165f5","browser_download_url":"https://github.com/kaonaya-studio/uppwind-app/releases/download/v0.4.15/uppwind-companion.exe"}]}"#;
+            {"name":"SHA256SUMS","size":182,"digest":"sha256:cf136637a4b5bb66d2a11d6e8b8e3bae86f124b28c7ca01b29787d63382cff69","browser_download_url":"https://github.com/kaona-ya/uppwind-app/releases/download/v0.4.15/SHA256SUMS"},
+            {"name":"uppwind-companion-macos.dmg","size":13837559,"digest":"sha256:a019c1cd9c63a232b20a43f83c8b61e778c3d28d767f04e92f96fb579bf6843f","browser_download_url":"https://github.com/kaona-ya/uppwind-app/releases/download/v0.4.15/uppwind-companion-macos.dmg"},
+            {"name":"uppwind-companion.exe","size":7607808,"digest":"sha256:7d205953abd32c21ce2af32b486c0695feccee08328829c7de5abb2eb30165f5","browser_download_url":"https://github.com/kaona-ya/uppwind-app/releases/download/v0.4.15/uppwind-companion.exe"}]}"#;
         assert!(parse_release(real).unwrap_err().contains("not signed"), "the releases before 0.4.16 are not signed");
         let signed = real.replace(
             r#"{"name":"uppwind-companion-macos.dmg""#,
-            r#"{"name":"SHA256SUMS.minisig","size":300,"browser_download_url":"https://github.com/kaonaya-studio/uppwind-app/releases/download/v0.4.15/SHA256SUMS.minisig"},{"name":"uppwind-companion-macos.dmg""#,
+            r#"{"name":"SHA256SUMS.minisig","size":300,"browser_download_url":"https://github.com/kaona-ya/uppwind-app/releases/download/v0.4.15/SHA256SUMS.minisig"},{"name":"uppwind-companion-macos.dmg""#,
         );
         let r = parse_release(&signed).unwrap();
         assert_eq!((r.version.as_str(), r.exe_size), ("0.4.15", 7607808));
-        assert_eq!(r.exe_url(), "https://github.com/kaonaya-studio/uppwind-app/releases/download/v0.4.15/uppwind-companion.exe");
+        assert_eq!(r.exe_url(), "https://github.com/kaona-ya/uppwind-app/releases/download/v0.4.15/uppwind-companion.exe");
         assert!(!is_newer(&r.version, "0.4.15"));
     }
 
@@ -959,14 +959,14 @@ mod tests {
 
     #[test]
     fn no_account_name_is_used_to_ask_github() {
-        // (28 nov.) l'API est demandee par le numero du depot ; aucun nom de compte, ni l'ancien ni l'actuel
+        // (28 nov.) l'API est demandee par le numero du depot ; aucun nom de compte, ni les anciens ni l'actuel
         assert_eq!(API_LATEST, format!("https://api.github.com/repositories/{REPO_ID}/releases/latest"));
         assert!(allowed_url(API_LATEST));
-        let old = ["alaka", "zam777"].concat();
+        let old = [["alaka", "zam777"].concat(), ["kaonaya", "-studio"].concat()];
         for s in [API_LATEST, RELEASES_PAGE, include_str!("update.rs"), include_str!("ui/web/app.js"), include_str!("../Cargo.toml")] {
-            assert!(!s.contains(&old), "the old account name is still there");
+            assert!(!old.iter().any(|o| s.contains(o)), "an old account name is still there");
         }
-        assert!(!API_LATEST.contains("kaonaya-studio") && !API_LATEST.contains("/repos/"));
+        assert!(!API_LATEST.contains("kaona-ya") && !API_LATEST.contains("/repos/"));
     }
 
     #[test]
